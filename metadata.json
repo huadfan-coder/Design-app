@@ -1,0 +1,10 @@
+{
+  "name": "Smart口袋",
+  "description": "A modern, Gemini-powered personal finance tracker with smart categorization and spending insights.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
