@@ -2,8 +2,10 @@
 import { GoogleGenAI, Type } from "@google/genai";
 import { Transaction } from "../types";
 
-// Always use const ai = new GoogleGenAI({apiKey: process.env.API_KEY});
-const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+const getAiClient = () => {
+  const apiKey = typeof process !== 'undefined' && process.env ? (process.env.API_KEY || process.env.GEMINI_API_KEY || '') : '';
+  return new GoogleGenAI({ apiKey: apiKey || 'DUMMY_KEY_FOR_INIT' });
+};
 
 export const analyzeSpending = async (transactions: Transaction[]) => {
   const model = 'gemini-3-flash-preview';
@@ -12,7 +14,7 @@ export const analyzeSpending = async (transactions: Transaction[]) => {
   Transactions: ${JSON.stringify(transactions.slice(-10))}`;
 
   try {
-    const response = await ai.models.generateContent({
+    const response = await getAiClient().models.generateContent({
       model,
       contents: prompt,
       config: {
@@ -30,7 +32,7 @@ export const analyzeSpending = async (transactions: Transaction[]) => {
 export const smartCategorize = async (text: string): Promise<{ category: string; type: 'income' | 'expense'; amount?: number }> => {
   const model = 'gemini-3-flash-preview';
   
-  const response = await ai.models.generateContent({
+  const response = await getAiClient().models.generateContent({
     model,
     contents: `根据以下描述，提取交易金额、判断是收入还是支出，并从[Food, Transport, Shopping, Entertainment, Health, Housing, Salary, Freelance, Investment, Other]中选择一个最合适的分类。
     描述: "${text}"`,
@@ -70,7 +72,7 @@ export const scanScreenshot = async (
   const cleanBase64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
   const today = new Date().toISOString().split('T')[0];
   
-  const response = await ai.models.generateContent({
+  const response = await getAiClient().models.generateContent({
     model,
     contents: {
       parts: [
@@ -124,7 +126,7 @@ export const parseQuickCommand = async (commandText: string): Promise<{
   const model = 'gemini-3-flash-preview';
   const today = new Date().toISOString().split('T')[0];
 
-  const response = await ai.models.generateContent({
+  const response = await getAiClient().models.generateContent({
     model,
     contents: `请解析以下快捷指令文本或口语记账指令，提取账单数据：
 文本: "${commandText}"
