@@ -1,11 +1,16 @@
-const CACHE_NAME = 'smartspend-pwa-v1';
+const CACHE_NAME = 'smartspend-pwa-v2';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
   '/manifest.json',
   '/manifest.webmanifest',
-  '/app_icon.jpg',
-  '/apple-touch-icon.jpg'
+  '/apple-touch-icon.png',
+  '/apple-touch-icon-precomposed.png',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/app_icon.png',
+  '/favicon.png',
+  '/favicon.ico'
 ];
 
 // Install event - Cache static assets

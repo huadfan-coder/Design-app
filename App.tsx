@@ -3761,12 +3761,11 @@ const App: React.FC = () => {
             </button>
 
             <div className="text-center space-y-2">
-              <div 
-                className="w-16 h-16 rounded-2xl flex items-center justify-center text-3xl mx-auto shadow-xs border transition-colors"
-                style={{ backgroundColor: themeColor + '18', color: themeColor, borderColor: themeColor + '30' }}
-              >
-                📱
-              </div>
+              <img 
+                src="/app_icon.png" 
+                alt="App Icon" 
+                className="w-16 h-16 rounded-2xl shadow-md border border-slate-200/80 object-cover mx-auto scale-105"
+              />
               <h3 className="text-lg font-bold text-slate-800">添加到 iPhone 主屏幕</h3>
               <p className="text-xs text-slate-500">获取全屏原生 App 极速无缝记账体验</p>
             </div>
