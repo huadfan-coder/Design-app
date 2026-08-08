@@ -231,25 +231,25 @@ export const CalendarOverview: React.FC<Props> = ({
                 className={`h-14 p-1 rounded-xl flex flex-col justify-between items-center transition-all border ${
                   isSelected
                     ? 'ring-2 ring-offset-1 border-slate-800 shadow-sm'
-                    : isToday
-                    ? 'border-indigo-300 bg-indigo-50/30'
                     : 'border-slate-100 bg-white hover:bg-slate-50'
                 }`}
                 style={{
                   '--tw-ring-color': themeColor,
-                  backgroundColor: isSelected ? themeColor + '10' : undefined,
-                  borderColor: isSelected ? themeColor : undefined,
+                  backgroundColor: isSelected ? themeColor + '15' : isToday ? themeColor + '10' : undefined,
+                  borderColor: isSelected ? themeColor : isToday ? themeColor + '50' : undefined,
                 } as any}
               >
                 {/* Date Number Badge */}
                 <span
                   className={`text-xs font-bold w-5 h-5 flex items-center justify-center rounded-full ${
-                    isToday
-                      ? 'bg-indigo-600 text-white'
-                      : isSelected
+                    isSelected
                       ? 'text-slate-900 font-extrabold'
                       : 'text-slate-700'
                   }`}
+                  style={{
+                    backgroundColor: isToday ? themeColor : undefined,
+                    color: isToday ? '#ffffff' : undefined,
+                  }}
                 >
                   {item.dateNum}
                 </span>

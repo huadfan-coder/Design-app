@@ -30,6 +30,22 @@ export interface Category {
   icon: string;
 }
 
+export interface PaymentAccount {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+}
+
+export const DEFAULT_ACCOUNTS: PaymentAccount[] = [
+  { id: 'alipay', name: '支付宝', icon: '🟦', color: '#1677ff' },
+  { id: 'wechat', name: '微信支付', icon: '🟩', color: '#07c160' },
+  { id: 'bank', name: '银行卡', icon: '💳', color: '#2563eb' },
+  { id: 'cash', name: '现金', icon: '💵', color: '#059669' },
+  { id: 'credit', name: '信用卡', icon: '🏦', color: '#d97706' },
+  { id: 'other', name: '其他', icon: '🪙', color: '#64748b' },
+];
+
 export interface Transaction {
   id: string;
   amount: number;
@@ -38,6 +54,7 @@ export interface Transaction {
   date: string;
   type: TransactionType;
   ledgerId: string;
+  account?: string;
   tags?: string[];
 }
 
@@ -61,6 +78,7 @@ export interface QuickShortcut {
   category: string;
   description: string;
   ledgerId?: string;
+  account?: string;
 }
 
 export interface ScreenshotParsedResult {

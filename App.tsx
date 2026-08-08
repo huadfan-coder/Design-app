@@ -1,11 +1,10 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Transaction, AppTab, INITIAL_CATEGORIES, CURRENCIES, Currency, Budget, Ledger, Category, Tag, DEFAULT_TAGS } from './types';
+import { Transaction, AppTab, INITIAL_CATEGORIES, CURRENCIES, Currency, Budget, Ledger, Category, Tag, DEFAULT_TAGS, DEFAULT_ACCOUNTS, PaymentAccount } from './types';
 import { TransactionCard } from './components/TransactionCard';
 import { ScreenshotScanner } from './components/ScreenshotScanner';
 import { ShortcutsManager } from './components/ShortcutsManager';
 import { CalendarOverview } from './components/CalendarOverview';
-import { analyzeSpending, smartCategorize, scanInvoice } from './services/geminiService';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend } from 'recharts';
 
 const THEME_COLORS = [
@@ -23,6 +22,148 @@ const DEFAULT_LEDGERS: Ledger[] = [
   { id: 'default', name: '默认账本', icon: '📖', color: '#4f46e5' },
 ];
 
+// --- Account Isolation Helpers ---
+const getAccountKey = (email: string, loggedIn: boolean) => {
+  if (!loggedIn || !email) return 'guest';
+  return email.trim().toLowerCase().replace(/[^a-z0-9_@.-]/g, '_');
+};
+
+interface AccountBundle {
+  ledgers: Ledger[];
+  activeLedgerId: string;
+  transactions: Transaction[];
+  currencyCode: string;
+  budgets: Record<string, number>;
+  expenseCategories: Category[];
+  incomeCategories: Category[];
+  tags: Tag[];
+  userName: string;
+  userAvatar: string;
+  themeColor: string;
+  reminderEnabled: boolean;
+}
+
+const loadAccountBundle = (key: string, defaultName?: string, defaultAvatar?: string): AccountBundle => {
+  const storageKey = `account_bundle_${key}`;
+  const saved = localStorage.getItem(storageKey);
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved);
+      if (parsed && Array.isArray(parsed.ledgers) && parsed.ledgers.length > 0) {
+        return parsed;
+      }
+    } catch (e) {
+      console.error('Failed to parse account bundle for key:', key, e);
+    }
+  }
+
+  // Migration from legacy global keys for initial primary account or guest
+  const legacyLedgersStr = localStorage.getItem('ledgers');
+  if (legacyLedgersStr && (key === 'huadfan_gmail_com' || key === 'guest')) {
+    try {
+      const parsedLedgers: Ledger[] = JSON.parse(legacyLedgersStr);
+      const parsedTx: Transaction[] = JSON.parse(localStorage.getItem('transactions') || '[]');
+      const parsedBudgets = JSON.parse(localStorage.getItem('budgets') || '{}');
+      const parsedExpCat = JSON.parse(localStorage.getItem('custom_expense_categories') || 'null') || INITIAL_CATEGORIES.expense;
+      const parsedIncCat = JSON.parse(localStorage.getItem('custom_income_categories') || 'null') || INITIAL_CATEGORIES.income;
+      const parsedTags = JSON.parse(localStorage.getItem('custom_tags') || 'null') || DEFAULT_TAGS;
+      const parsedName = localStorage.getItem('user_name') || defaultName || (key === 'guest' ? '离线游客' : '理财达人');
+      const parsedAvatar = localStorage.getItem('user_avatar') || defaultAvatar || '🦊';
+      const parsedTheme = localStorage.getItem('theme_color') || '#4f46e5';
+
+      const bundle: AccountBundle = {
+        ledgers: parsedLedgers,
+        activeLedgerId: localStorage.getItem('active_ledger_id') || parsedLedgers[0]?.id || 'default',
+        transactions: parsedTx.map(t => ({ ...t, ledgerId: t.ledgerId || 'default' })),
+        currencyCode: localStorage.getItem('preferredCurrency') || 'CNY',
+        budgets: parsedBudgets,
+        expenseCategories: parsedExpCat,
+        incomeCategories: parsedIncCat,
+        tags: parsedTags,
+        userName: parsedName,
+        userAvatar: parsedAvatar,
+        themeColor: parsedTheme,
+        reminderEnabled: localStorage.getItem('reminder_enabled') !== 'false'
+      };
+
+      localStorage.setItem(storageKey, JSON.stringify(bundle));
+      return bundle;
+    } catch (e) {
+      console.error('Migration error:', e);
+    }
+  }
+
+  // Brand new account setup (e.g. newly registered account)
+  const initialBundle: AccountBundle = {
+    ledgers: DEFAULT_LEDGERS.map(l => ({ ...l })),
+    activeLedgerId: 'default',
+    transactions: [],
+    currencyCode: 'CNY',
+    budgets: {},
+    expenseCategories: INITIAL_CATEGORIES.expense.map(c => ({ ...c })),
+    incomeCategories: INITIAL_CATEGORIES.income.map(c => ({ ...c })),
+    tags: DEFAULT_TAGS.map(t => ({ ...t })),
+    userName: defaultName || (key === 'guest' ? '离线游客' : key.split('@')[0] || '记账达人'),
+    userAvatar: defaultAvatar || '🦊',
+    themeColor: '#4f46e5',
+    reminderEnabled: true
+  };
+
+  localStorage.setItem(storageKey, JSON.stringify(initialBundle));
+  return initialBundle;
+};
+
+const saveAccountBundle = (key: string, bundle: AccountBundle) => {
+  const storageKey = `account_bundle_${key}`;
+  localStorage.setItem(storageKey, JSON.stringify(bundle));
+
+  localStorage.setItem('ledgers', JSON.stringify(bundle.ledgers));
+  localStorage.setItem('active_ledger_id', bundle.activeLedgerId);
+  localStorage.setItem('transactions', JSON.stringify(bundle.transactions));
+  localStorage.setItem('preferredCurrency', bundle.currencyCode);
+  localStorage.setItem('budgets', JSON.stringify(bundle.budgets));
+  localStorage.setItem('custom_expense_categories', JSON.stringify(bundle.expenseCategories));
+  localStorage.setItem('custom_income_categories', JSON.stringify(bundle.incomeCategories));
+  localStorage.setItem('custom_tags', JSON.stringify(bundle.tags));
+  localStorage.setItem('user_name', bundle.userName);
+  localStorage.setItem('user_avatar', bundle.userAvatar);
+  localStorage.setItem('theme_color', bundle.themeColor);
+  localStorage.setItem('reminder_enabled', String(bundle.reminderEnabled));
+};
+
+interface UserAccountItem {
+  email: string;
+  name: string;
+  avatar: string;
+  loginType: 'email' | 'phone' | 'guest';
+}
+
+const getRegisteredAccounts = (): UserAccountItem[] => {
+  const saved = localStorage.getItem('registered_user_accounts');
+  if (saved) {
+    try {
+      return JSON.parse(saved);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+  return [
+    { email: 'huadfan@gmail.com', name: '理财达人', avatar: '🦊', loginType: 'email' },
+    { email: 'family_lead@smartspend.app', name: '家庭主理人', avatar: '🏠', loginType: 'email' },
+  ];
+};
+
+const saveRegisteredAccount = (account: UserAccountItem) => {
+  const list = getRegisteredAccounts();
+  const existingIdx = list.findIndex(a => a.email.toLowerCase() === account.email.toLowerCase());
+  if (existingIdx >= 0) {
+    list[existingIdx] = account;
+  } else {
+    list.push(account);
+  }
+  localStorage.setItem('registered_user_accounts', JSON.stringify(list));
+};
+
 const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [statsPeriod, setStatsPeriod] = useState<'weekly' | 'monthly' | '3months' | 'annual'>('monthly');
@@ -32,22 +173,6 @@ const App: React.FC = () => {
 
   // Edit State
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
-
-  // Reminders State
-  const [reminderEnabled, setReminderEnabled] = useState(() => localStorage.getItem('reminder_enabled') === 'true');
-  const [showReminderBanner, setShowReminderBanner] = useState(false);
-
-  // Ledgers State
-  const [ledgers, setLedgers] = useState<Ledger[]>(() => {
-    const saved = localStorage.getItem('ledgers');
-    return saved ? JSON.parse(saved) : DEFAULT_LEDGERS;
-  });
-  const [activeLedgerId, setActiveLedgerId] = useState(() => localStorage.getItem('active_ledger_id') || 'default');
-
-  // User Profile State
-  const [userName, setUserName] = useState(() => localStorage.getItem('user_name') || '理财达人');
-  const [userAvatar, setUserAvatar] = useState(() => localStorage.getItem('user_avatar') || '🦊');
-  const [themeColor, setThemeColor] = useState(() => localStorage.getItem('theme_color') || '#4f46e5');
 
   // User Account & Auth State
   const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
@@ -61,6 +186,42 @@ const App: React.FC = () => {
     return (localStorage.getItem('login_type') as any) || 'email';
   });
 
+  const accountKey = getAccountKey(userEmail, isLoggedIn);
+
+  // Initial Account Bundle Loading
+  const initialBundle = useMemo(() => {
+    return loadAccountBundle(accountKey);
+  }, []);
+
+  // Reminders State
+  const [reminderEnabled, setReminderEnabled] = useState<boolean>(initialBundle.reminderEnabled);
+  const [showReminderBanner, setShowReminderBanner] = useState(false);
+
+  // Ledgers State
+  const [ledgers, setLedgers] = useState<Ledger[]>(initialBundle.ledgers);
+  const [activeLedgerId, setActiveLedgerId] = useState<string>(initialBundle.activeLedgerId);
+
+  // User Profile State
+  const [userName, setUserName] = useState<string>(initialBundle.userName);
+  const [userAvatar, setUserAvatar] = useState<string>(initialBundle.userAvatar);
+  const [themeColor, setThemeColor] = useState<string>(initialBundle.themeColor);
+
+  // Transactions State
+  const [transactions, setTransactions] = useState<Transaction[]>(initialBundle.transactions);
+  
+  // Currency State
+  const [currencyCode, setCurrencyCode] = useState<string>(initialBundle.currencyCode);
+
+  // Budgets State
+  const [budgets, setBudgets] = useState<Record<string, number>>(initialBundle.budgets);
+
+  // Categories State
+  const [expenseCategories, setExpenseCategories] = useState<Category[]>(initialBundle.expenseCategories);
+  const [incomeCategories, setIncomeCategories] = useState<Category[]>(initialBundle.incomeCategories);
+
+  // Tags State
+  const [tags, setTags] = useState<Tag[]>(initialBundle.tags);
+
   const [showLoginModal, setShowLoginModal] = useState(false);
   const [loginTab, setLoginTab] = useState<'login' | 'register'>('login');
   const [loginInputEmail, setLoginInputEmail] = useState('');
@@ -68,29 +229,109 @@ const App: React.FC = () => {
   const [loginInputName, setLoginInputName] = useState('');
   const [loginInputPhone, setLoginInputPhone] = useState('');
 
+  // Auto-Save Bundle for Current Active Account Key
   useEffect(() => {
+    const currentKey = getAccountKey(userEmail, isLoggedIn);
+    saveAccountBundle(currentKey, {
+      ledgers,
+      activeLedgerId,
+      transactions,
+      currencyCode,
+      budgets,
+      expenseCategories,
+      incomeCategories,
+      tags,
+      userName,
+      userAvatar,
+      themeColor,
+      reminderEnabled,
+    });
     localStorage.setItem('is_logged_in', isLoggedIn ? 'true' : 'false');
     localStorage.setItem('user_email', userEmail);
     localStorage.setItem('login_type', loginType);
-  }, [isLoggedIn, userEmail, loginType]);
+  }, [
+    isLoggedIn,
+    userEmail,
+    loginType,
+    ledgers,
+    activeLedgerId,
+    transactions,
+    currencyCode,
+    budgets,
+    expenseCategories,
+    incomeCategories,
+    tags,
+    userName,
+    userAvatar,
+    themeColor,
+    reminderEnabled,
+  ]);
+
+  // Account Switching & Auth Handler Function
+  const handleSwitchAccount = (email: string, name: string, avatar: string = '🦊', type: 'email' | 'phone' | 'guest' = 'email', isLoggingIn = true) => {
+    // 1. Save current active account bundle first
+    const currentKey = getAccountKey(userEmail, isLoggedIn);
+    saveAccountBundle(currentKey, {
+      ledgers,
+      activeLedgerId,
+      transactions,
+      currencyCode,
+      budgets,
+      expenseCategories,
+      incomeCategories,
+      tags,
+      userName,
+      userAvatar,
+      themeColor,
+      reminderEnabled,
+    });
+
+    // 2. Load target account bundle
+    const targetKey = getAccountKey(email, isLoggingIn);
+    const bundle = loadAccountBundle(targetKey, name, avatar);
+
+    // 3. Update Auth state
+    setIsLoggedIn(isLoggingIn);
+    setUserEmail(email);
+    setLoginType(type);
+
+    // 4. Update state variables to loaded account bundle
+    setLedgers(bundle.ledgers);
+    setActiveLedgerId(bundle.activeLedgerId);
+    setTransactions(bundle.transactions);
+    setCurrencyCode(bundle.currencyCode);
+    setBudgets(bundle.budgets);
+    setExpenseCategories(bundle.expenseCategories);
+    setIncomeCategories(bundle.incomeCategories);
+    setTags(bundle.tags);
+    setUserName(bundle.userName || name);
+    setUserAvatar(bundle.userAvatar || avatar);
+    setThemeColor(bundle.themeColor);
+    setReminderEnabled(bundle.reminderEnabled);
+
+    // 5. Save in registered accounts list if logged in
+    if (isLoggingIn && email) {
+      saveRegisteredAccount({
+        email,
+        name: bundle.userName || name,
+        avatar: bundle.userAvatar || avatar,
+        loginType: type,
+      });
+    }
+
+    setShowLoginModal(false);
+  };
 
   const handleLogout = () => {
-    if (confirm(`确定要退出当前账号 (${userEmail}) 吗？\n退出后将切换为游客模式，本地账单数据仍会保存在设备上。`)) {
-      setIsLoggedIn(false);
-      setLoginType('guest');
-      setShowLoginModal(false);
+    if (confirm(`确定要退出当前账号 (${userEmail}) 吗？\n退出后将切换为游客模式，离线游客数据与账号数据将对应独立保留。`)) {
+      handleSwitchAccount('guest', '离线游客', '👤', 'guest', false);
       alert('👋 已退出登录，已切换至离线游客模式。');
     }
   };
 
   const handleQuickLogin = (email: string, name: string, avatar: string = '🦊', type: 'email' | 'phone' = 'email') => {
-    setUserEmail(email);
-    setUserName(name);
-    setUserAvatar(avatar);
-    setIsLoggedIn(true);
-    setLoginType(type);
-    setShowLoginModal(false);
-    alert(`🎉 欢迎回来，${name}！已成功登录。`);
+    handleSwitchAccount(email, name, avatar, type, true);
+    alert(`🎉 欢迎回来，${name}！已成功登录并加载专属账本。`);
   };
 
   const handleFormSubmitLogin = (e: React.FormEvent) => {
@@ -110,37 +351,6 @@ const App: React.FC = () => {
     setLoginInputPhone('');
   };
 
-  const [transactions, setTransactions] = useState<Transaction[]>(() => {
-    const saved = localStorage.getItem('transactions');
-    const parsed: Transaction[] = saved ? JSON.parse(saved) : [];
-    return parsed.map(t => ({ ...t, ledgerId: t.ledgerId || 'default' }));
-  });
-  
-  const [currencyCode, setCurrencyCode] = useState<string>(() => {
-    return localStorage.getItem('preferredCurrency') || 'CNY';
-  });
-
-  const [budgets, setBudgets] = useState<Record<string, number>>(() => {
-    const saved = localStorage.getItem('budgets');
-    return saved ? JSON.parse(saved) : {};
-  });
-
-  // Category State
-  const [expenseCategories, setExpenseCategories] = useState<Category[]>(() => {
-    const saved = localStorage.getItem('custom_expense_categories');
-    return saved ? JSON.parse(saved) : INITIAL_CATEGORIES.expense;
-  });
-
-  const [incomeCategories, setIncomeCategories] = useState<Category[]>(() => {
-    const saved = localStorage.getItem('custom_income_categories');
-    return saved ? JSON.parse(saved) : INITIAL_CATEGORIES.income;
-  });
-
-  // Tag State
-  const [tags, setTags] = useState<Tag[]>(() => {
-    const saved = localStorage.getItem('custom_tags');
-    return saved ? JSON.parse(saved) : DEFAULT_TAGS;
-  });
   const [selectedTagFilter, setSelectedTagFilter] = useState<string>('');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [newTagName, setNewTagName] = useState('');
@@ -153,8 +363,8 @@ const App: React.FC = () => {
   const [searchTypeFilter, setSearchTypeFilter] = useState<'all' | 'expense' | 'income'>('all');
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState<string>('');
 
-  // Bookkeeping Add Mode State: 'manual' | 'screenshot' | 'shortcuts' | 'voice'
-  const [addMode, setAddMode] = useState<'manual' | 'screenshot' | 'shortcuts' | 'voice'>('manual');
+  // Bookkeeping Add Mode State: 'manual' | 'screenshot' | 'shortcuts'
+  const [addMode, setAddMode] = useState<'manual' | 'screenshot' | 'shortcuts'>('manual');
 
   // URL Query Parameters Auto-Parsing for iOS Shortcuts & Webhook Trigger
   useEffect(() => {
@@ -165,6 +375,7 @@ const App: React.FC = () => {
     const cat = params.get('category');
     const transactionType = params.get('type') as 'income' | 'expense';
     const targetLedger = params.get('ledger') || activeLedgerId;
+    const acc = params.get('account') || params.get('accountName') || '支付宝';
 
     if (action === 'add' && amt && !isNaN(Number(amt))) {
       const numAmt = parseFloat(amt);
@@ -175,7 +386,8 @@ const App: React.FC = () => {
         category: cat || 'Other',
         type: transactionType || 'expense',
         date: new Date().toISOString(),
-        ledgerId: targetLedger
+        ledgerId: targetLedger,
+        account: acc
       };
 
       setTransactions(prev => [newTx, ...prev]);
@@ -186,11 +398,44 @@ const App: React.FC = () => {
     }
   }, []);
 
+  // Quick Screenshot Image State for Global Paste / Shortcut
+  const [quickScreenshotImage, setQuickScreenshotImage] = useState<string | null>(null);
+
+  // Global Clipboard Image Paste Listener for Instant Screenshot Bookkeeping
+  useEffect(() => {
+    const handleGlobalPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.indexOf('image') !== -1) {
+          const blob = items[i].getAsFile();
+          if (blob) {
+            const reader = new FileReader();
+            reader.onload = (evt) => {
+              if (evt.target?.result) {
+                setQuickScreenshotImage(evt.target.result as string);
+                setActiveTab('add');
+                setAddMode('screenshot');
+              }
+            };
+            reader.readAsDataURL(blob);
+            break;
+          }
+        }
+      }
+    };
+
+    window.addEventListener('paste', handleGlobalPaste);
+    return () => window.removeEventListener('paste', handleGlobalPaste);
+  }, []);
+
   // Form states (Add)
   const [amount, setAmount] = useState('');
   const [desc, setDesc] = useState('');
   const [type, setType] = useState<'income' | 'expense'>('expense');
   const [category, setCategory] = useState('Other');
+  const [account, setAccount] = useState<string>('支付宝');
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
   const [smartInput, setSmartInput] = useState('');
   
@@ -250,6 +495,14 @@ const App: React.FC = () => {
 
   // --- Derived State ---
   const activeLedger = useMemo(() => ledgers.find(l => l.id === activeLedgerId) || ledgers[0], [ledgers, activeLedgerId]);
+
+  const activeLedgerDisplayColor = useMemo(() => {
+    if (!activeLedger) return themeColor;
+    if (activeLedger.id === 'default' || !activeLedger.color || activeLedger.color === '#4f46e5') {
+      return themeColor;
+    }
+    return activeLedger.color;
+  }, [activeLedger, themeColor]);
 
   const filteredByLedgerTransactions = useMemo(() => {
     return transactions.filter(t => t.ledgerId === activeLedgerId);
@@ -561,25 +814,12 @@ const App: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setIsAnalyzing(true);
     const reader = new FileReader();
-    reader.onload = async () => {
-      const base64 = (reader.result as string).split(',')[1];
-      try {
-        const result = await scanInvoice(base64);
-        if (result.amount) setAmount(result.amount.toString());
-        if (result.description) setDesc(result.description);
-        if (result.date) setDate(result.date);
-        setType(result.type || 'expense');
-        
-        const catExists = (result.type === 'income' ? incomeCategories : expenseCategories).some(c => c.name.toLowerCase() === (result.category || '').toLowerCase());
-        setCategory(catExists ? result.category : 'Other');
-      } catch (err) {
-        console.error("Scan error:", err);
-        alert("识别失败，请手动输入或重试。");
-      } finally {
-        setIsAnalyzing(false);
-      }
+    reader.onload = () => {
+      const resultStr = reader.result as string;
+      setQuickScreenshotImage(resultStr);
+      setActiveTab('add');
+      setAddMode('screenshot');
     };
     reader.readAsDataURL(file);
   };
@@ -595,6 +835,7 @@ const App: React.FC = () => {
       type,
       date: new Date(date).toISOString(),
       ledgerId: activeLedgerId,
+      account,
       tags: selectedTags,
     };
     setTransactions([newTransaction, ...transactions]);
@@ -613,6 +854,7 @@ const App: React.FC = () => {
     type: 'income' | 'expense';
     date: string;
     ledgerId: string;
+    account?: string;
     tags?: string[];
   }) => {
     const newTransaction: Transaction = {
@@ -623,6 +865,7 @@ const App: React.FC = () => {
       type: txData.type,
       date: new Date(txData.date).toISOString(),
       ledgerId: txData.ledgerId || activeLedgerId,
+      account: txData.account || '支付宝',
       tags: txData.tags || [],
     };
     setTransactions(prev => [newTransaction, ...prev]);
@@ -671,23 +914,14 @@ const App: React.FC = () => {
     setEditingTransaction(null);
   };
 
-  const handleSmartInput = async () => {
-    if (!smartInput) return;
-    setIsAnalyzing(true);
-    try {
-      const result = await smartCategorize(smartInput);
-      if (result.amount) setAmount(result.amount.toString());
-      const categoriesToCheck = result.type === 'income' ? incomeCategories : expenseCategories;
-      const catExists = categoriesToCheck.some(c => c.name.toLowerCase() === result.category.toLowerCase());
-      setCategory(catExists ? result.category : 'Other');
-      setType(result.type);
-      setDesc(smartInput);
-      setSmartInput('');
-    } catch (e) {
-      console.error("Smart input error:", e);
-    } finally {
-      setIsAnalyzing(false);
+  const handleSmartInput = () => {
+    if (!smartInput.trim()) return;
+    const matchAmt = smartInput.match(/(\d+(\.\d{1,2})?)/);
+    if (matchAmt) {
+      setAmount(matchAmt[1]);
     }
+    setDesc(smartInput.trim());
+    setSmartInput('');
   };
 
   const handleDelete = (id: string) => {
@@ -699,12 +933,37 @@ const App: React.FC = () => {
     }
   };
 
-  const getInsights = async () => {
-    setIsAnalyzing(true);
+  const getInsights = () => {
     const list = isGlobalStats ? transactions : filteredByLedgerTransactions;
-    const text = await analyzeSpending(list);
-    setAiInsight(text || '');
-    setIsAnalyzing(false);
+    if (list.length === 0) {
+      setAiInsight("暂无账单数据，记一笔账后即可查看财务统计分析！");
+      return;
+    }
+    const totalExp = list.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0);
+    const totalInc = list.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0);
+    
+    const catMap: Record<string, number> = {};
+    list.filter(t => t.type === 'expense').forEach(t => {
+      catMap[t.category] = (catMap[t.category] || 0) + t.amount;
+    });
+
+    let topCat = '';
+    let topCatAmt = 0;
+    Object.entries(catMap).forEach(([cat, amt]) => {
+      if (amt > topCatAmt) {
+        topCatAmt = amt;
+        topCat = cat;
+      }
+    });
+
+    const netBalance = totalInc - totalExp;
+    const saveRate = totalInc > 0 ? ((netBalance / totalInc) * 100).toFixed(1) : '0';
+
+    setAiInsight(`📊 财务统计数据洞察：
+• 本期总支出：${selectedCurrency.symbol}${totalExp.toFixed(2)}，总收入：${selectedCurrency.symbol}${totalInc.toFixed(2)}
+• 结余金额：${selectedCurrency.symbol}${netBalance.toFixed(2)} (储蓄率 ${saveRate}%)
+• 最高消费分类：${topCat || '暂无'} (${selectedCurrency.symbol}${topCatAmt.toFixed(2)}，占总支出 ${totalExp > 0 ? ((topCatAmt/totalExp)*100).toFixed(1) : 0}%)
+💡 建议：合理分配 ${topCat || '日常'} 消费预算，建立良好的资产管理计划！`);
   };
 
   const updateBudget = (catName: string, limit: string) => {
@@ -1224,7 +1483,7 @@ const App: React.FC = () => {
       {/* Header */}
       <div 
         className="text-white p-5 rounded-b-3xl shadow-lg transition-all duration-500 sticky top-0 z-40"
-        style={{ backgroundColor: activeLedger.color || themeColor }}
+        style={{ backgroundColor: activeLedgerDisplayColor }}
       >
         <div className="flex justify-between items-center mb-3">
           <div className="flex items-center space-x-2.5">
@@ -1257,7 +1516,7 @@ const App: React.FC = () => {
               <h1 className="text-base font-bold flex items-center space-x-1.5">
                 <span>{activeLedger.icon}</span>
                 <span>{activeLedger.name}</span>
-                {activeLedger.color && (
+                {activeLedgerDisplayColor && (
                   <span className="w-2 h-2 rounded-full bg-white/80 inline-block shadow-2xs" />
                 )}
               </h1>
@@ -1316,18 +1575,22 @@ const App: React.FC = () => {
 
         {/* Ledger Switcher */}
         <div className="flex space-x-3 overflow-x-auto pb-2 no-scrollbar">
-          {ledgers.map(l => (
-            <button
-              key={l.id}
-              onClick={() => setActiveLedgerId(l.id)}
-              className={`flex items-center space-x-2 px-4 py-2 rounded-full whitespace-nowrap transition-all text-xs font-bold ${activeLedgerId === l.id ? 'bg-white text-slate-900 scale-105 shadow-md' : 'bg-white/10 text-white/80'}`}
-              style={{ color: activeLedgerId === l.id ? (l.color || themeColor) : undefined }}
-            >
-              <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: l.color || '#fff' }} />
-              <span>{l.icon}</span>
-              <span>{l.name}</span>
-            </button>
-          ))}
+          {ledgers.map(l => {
+            const displayColor = (l.id === 'default' || !l.color || l.color === '#4f46e5') ? themeColor : l.color;
+            const isActive = activeLedgerId === l.id;
+            return (
+              <button
+                key={l.id}
+                onClick={() => setActiveLedgerId(l.id)}
+                className={`flex items-center space-x-2 px-4 py-2 rounded-full whitespace-nowrap transition-all text-xs font-bold ${isActive ? 'bg-white text-slate-900 scale-105 shadow-md' : 'bg-white/10 text-white/80'}`}
+                style={{ color: isActive ? displayColor : undefined }}
+              >
+                <span className="w-2 h-2 rounded-full inline-block" style={{ backgroundColor: displayColor }} />
+                <span>{l.icon}</span>
+                <span>{l.name}</span>
+              </button>
+            );
+          })}
           <button 
             onClick={() => setActiveTab('settings')}
             className="flex items-center space-x-2 px-4 py-2 rounded-full whitespace-nowrap bg-white/10 text-white/80 text-xs font-bold"
@@ -1345,11 +1608,15 @@ const App: React.FC = () => {
             <div className="grid grid-cols-3 gap-2.5 mb-4">
               <button
                 onClick={() => { setActiveTab('add'); setAddMode('screenshot'); }}
-                className="bg-gradient-to-br from-indigo-50 to-indigo-100/60 hover:from-indigo-100 hover:to-indigo-200/80 border border-indigo-200/60 p-3 rounded-2xl flex flex-col items-center justify-center space-y-1 text-center transition-all active:scale-95 shadow-2xs"
+                className="p-3 rounded-2xl flex flex-col items-center justify-center space-y-1 text-center transition-all active:scale-95 shadow-2xs border"
+                style={{ 
+                  backgroundColor: themeColor + '12', 
+                  borderColor: themeColor + '30' 
+                }}
               >
                 <span className="text-xl">📸</span>
-                <span className="text-xs font-bold text-indigo-950">截屏记账</span>
-                <span className="text-[10px] text-indigo-600/80">识图/剪贴板</span>
+                <span className="text-xs font-bold" style={{ color: themeColor }}>截屏记账</span>
+                <span className="text-[10px]" style={{ color: themeColor, opacity: 0.8 }}>识图/剪贴板</span>
               </button>
 
               <button
@@ -1485,9 +1752,12 @@ const App: React.FC = () => {
 
             {/* Search Summary Banner */}
             {searchSummary?.isFiltered && (
-              <div className="bg-indigo-50 border border-indigo-100 p-3 rounded-xl mb-4 text-xs flex items-center justify-between animate-in fade-in">
-                <div className="text-indigo-900 font-medium space-x-1.5">
-                  <span>找到 <strong className="text-indigo-700">{searchSummary.count}</strong> 笔记录</span>
+              <div 
+                className="p-3 rounded-xl mb-4 text-xs flex items-center justify-between border animate-in fade-in transition-colors"
+                style={{ backgroundColor: themeColor + '12', borderColor: themeColor + '30' }}
+              >
+                <div className="font-medium space-x-1.5" style={{ color: themeColor }}>
+                  <span>找到 <strong className="font-bold" style={{ color: themeColor }}>{searchSummary.count}</strong> 笔记录</span>
                   {searchSummary.totalExpense > 0 && (
                     <span className="text-red-600">· 支出 {formatValue(searchSummary.totalExpense)}</span>
                   )}
@@ -1546,6 +1816,7 @@ const App: React.FC = () => {
                       categories={currentCategoriesList}
                       allTags={tags}
                       ledgerName={itemLedger?.name}
+                      themeColor={themeColor}
                       onDelete={handleDelete} 
                       onEdit={setEditingTransaction}
                     />
@@ -1563,7 +1834,7 @@ const App: React.FC = () => {
             </div>
             
             {/* Bookkeeping Mode Tabs */}
-            <div className="grid grid-cols-4 gap-1.5 p-1 bg-slate-200/70 rounded-2xl text-xs font-bold shadow-inner">
+            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-200/70 rounded-2xl text-xs font-bold shadow-inner">
               <button
                 type="button"
                 onClick={() => setAddMode('manual')}
@@ -1588,14 +1859,6 @@ const App: React.FC = () => {
                 <span className="text-base">⚡</span>
                 <span>快捷指令</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setAddMode('voice')}
-                className={`py-2 px-1 rounded-xl transition-all flex flex-col items-center justify-center space-y-0.5 ${addMode === 'voice' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-600'}`}
-              >
-                <span className="text-base">🗣️</span>
-                <span>一句话</span>
-              </button>
             </div>
 
             {/* MODE 1: SCREENSHOT OCR */}
@@ -1606,7 +1869,11 @@ const App: React.FC = () => {
                 categories={currentCategoriesList}
                 ledgers={ledgers}
                 activeLedgerId={activeLedgerId}
-                onAddTransaction={handleAddTransactionFromComponent}
+                initialImage={quickScreenshotImage}
+                onAddTransaction={(tx) => {
+                  handleAddTransactionFromComponent(tx);
+                  setQuickScreenshotImage(null);
+                }}
               />
             )}
 
@@ -1622,48 +1889,8 @@ const App: React.FC = () => {
               />
             )}
 
-            {/* MODE 3: SMART VOICE / NATURAL TEXT */}
-            {addMode === 'voice' && (
-              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4 animate-in fade-in">
-                <div className="flex items-center space-x-2 pb-3 border-b border-slate-100">
-                  <span className="text-xl">🗣️</span>
-                  <div>
-                    <h3 className="font-bold text-slate-800 text-sm">一句话自然语言记账</h3>
-                    <p className="text-xs text-slate-400">说出或输入消费，Gemini AI 智能解析金额与分类</p>
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  <div className="flex gap-2">
-                    <input 
-                      type="text" 
-                      value={smartInput}
-                      onChange={(e) => setSmartInput(e.target.value)}
-                      placeholder="打车花了25.5元、打羽毛球80元..."
-                      className="flex-1 p-3 rounded-xl text-xs border border-slate-200 focus:outline-none focus:ring-2"
-                      style={{ '--tw-ring-color': themeColor } as any}
-                    />
-                    <button 
-                      onClick={handleSmartInput} 
-                      disabled={isAnalyzing || !smartInput.trim()}
-                      className="text-white px-4 py-3 rounded-xl text-xs font-bold disabled:opacity-50 transition-all active:scale-95" 
-                      style={{ backgroundColor: themeColor }}
-                    >
-                      {isAnalyzing ? '分析中...' : '解析 ⚡'}
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap gap-1.5 text-[11px]">
-                    <span className="text-slate-400 font-medium self-center">试一试:</span>
-                    <button onClick={() => setSmartInput('下午喝喜茶花了28元')} className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-600">"下午喝喜茶花了28元"</button>
-                    <button onClick={() => setSmartInput('收到兼职稿费1200元')} className="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-600">"收到兼职稿费1200元"</button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* MODE 4: MANUAL FORM */}
-            {(addMode === 'manual' || addMode === 'voice') && (
+            {/* MODE 3: MANUAL FORM */}
+            {addMode === 'manual' && (
               <form onSubmit={handleAddTransaction} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-5 animate-in fade-in">
                 <div className="flex bg-slate-100 p-1 rounded-xl">
                   <button type="button" onClick={() => { setType('expense'); setCategory('Other'); }} className={`flex-1 py-2 rounded-lg font-bold transition-all ${type === 'expense' ? 'bg-white shadow-sm text-red-500' : 'text-slate-500'}`}>支出</button>
@@ -1698,6 +1925,30 @@ const App: React.FC = () => {
                         <div className="truncate">{cat.name}</div>
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">支出/收入账户</label>
+                  <div className="flex flex-wrap gap-2">
+                    {DEFAULT_ACCOUNTS.map(acc => {
+                      const isSelected = account === acc.name;
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => setAccount(acc.name)}
+                          className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 cursor-pointer ${
+                            isSelected 
+                              ? 'bg-sky-600 text-white shadow-md scale-105' 
+                              : 'bg-white text-slate-600 border border-slate-200/80 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span>{acc.icon}</span>
+                          <span>{acc.name}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1780,7 +2031,10 @@ const App: React.FC = () => {
             </div>
 
             {/* Period Summary Header Card */}
-            <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white p-4 rounded-3xl shadow-md space-y-3">
+            <div 
+              className="text-white p-4 rounded-3xl shadow-md space-y-3 transition-colors"
+              style={{ background: `linear-gradient(135deg, ${themeColor}, ${themeColor}d0)` }}
+            >
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <span>
                   {statsPeriod === 'weekly' && '本周统计概览'}
@@ -1943,7 +2197,13 @@ const App: React.FC = () => {
                 className="w-full p-5 flex items-center justify-between text-left hover:bg-slate-50/80 transition-colors cursor-pointer"
               >
                 <div className="flex items-center space-x-3.5">
-                  <div className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xl shadow-2xs ${isLoggedIn ? 'bg-indigo-50 text-indigo-600' : 'bg-amber-50 text-amber-600'}`}>
+                  <div 
+                    className="w-11 h-11 rounded-2xl flex items-center justify-center text-xl shadow-2xs transition-colors"
+                    style={{
+                      backgroundColor: isLoggedIn ? themeColor + '18' : '#fef3c7',
+                      color: isLoggedIn ? themeColor : '#d97706'
+                    }}
+                  >
                     {isLoggedIn ? userAvatar : '👤'}
                   </div>
                   <div>
@@ -2369,8 +2629,12 @@ const App: React.FC = () => {
 
                       if (isEditing) {
                         return (
-                          <div key={cat.name} className="p-4 bg-indigo-50/60 rounded-2xl border border-indigo-200 space-y-3 animate-in fade-in">
-                            <div className="flex justify-between items-center text-xs font-bold text-indigo-900">
+                          <div 
+                            key={cat.name} 
+                            className="p-4 rounded-2xl border space-y-3 animate-in fade-in transition-colors"
+                            style={{ backgroundColor: themeColor + '10', borderColor: themeColor + '30' }}
+                          >
+                            <div className="flex justify-between items-center text-xs font-bold" style={{ color: themeColor }}>
                               <span>编辑分类: {cat.name}</span>
                               <button onClick={() => setEditingCatState(null)} className="text-slate-400 hover:text-slate-600 font-normal cursor-pointer">取消</button>
                             </div>
@@ -2402,7 +2666,11 @@ const App: React.FC = () => {
                                   key={emoji}
                                   type="button"
                                   onClick={() => setEditingCatState({ ...editingCatState, icon: emoji })}
-                                  className={`w-7 h-7 flex items-center justify-center rounded-lg hover:bg-slate-100 ${editingCatState.icon === emoji ? 'bg-indigo-100 ring-1 ring-indigo-400' : ''}`}
+                                  className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-slate-100 transition-colors"
+                                  style={{
+                                    backgroundColor: editingCatState.icon === emoji ? themeColor + '20' : undefined,
+                                    borderColor: editingCatState.icon === emoji ? themeColor : undefined,
+                                  }}
                                 >
                                   {emoji}
                                 </button>
@@ -2751,7 +3019,12 @@ const App: React.FC = () => {
                         <span>📥</span>
                         <span>导入 CSV 账单表格</span>
                       </h4>
-                      <span className="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-0.5 rounded-full font-bold">智能解析</span>
+                      <span 
+                        className="text-[10px] px-2 py-0.5 rounded-full font-bold"
+                        style={{ backgroundColor: themeColor + '18', color: themeColor }}
+                      >
+                        智能解析
+                      </span>
                     </div>
                     <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3">
                       <p className="text-xs text-slate-500 leading-relaxed">
@@ -2824,7 +3097,10 @@ const App: React.FC = () => {
                 className="w-full p-5 flex items-center justify-between text-left hover:bg-slate-50/80 transition-colors cursor-pointer"
               >
                 <div className="flex items-center space-x-3.5">
-                  <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-xl shadow-2xs">
+                  <div 
+                    className="w-11 h-11 rounded-2xl flex items-center justify-center text-xl shadow-2xs transition-colors"
+                    style={{ backgroundColor: themeColor + '18', color: themeColor }}
+                  >
                     📱
                   </div>
                   <div>
@@ -2855,8 +3131,11 @@ const App: React.FC = () => {
                     本网页已完全支持 iOS PWA 标准 (Mobile Web App Standalone)。支持添加到 iPhone / iPad 主屏幕后，以全屏独立的原生应用界面极速唤醒。
                   </p>
 
-                  <div className="p-4 bg-indigo-50/50 rounded-2xl border border-indigo-100/80 space-y-2.5">
-                    <div className="flex items-center space-x-2 text-xs font-bold text-indigo-900">
+                  <div 
+                    className="p-4 rounded-2xl border space-y-2.5 transition-colors"
+                    style={{ backgroundColor: themeColor + '10', borderColor: themeColor + '30' }}
+                  >
+                    <div className="flex items-center space-x-2 text-xs font-bold" style={{ color: themeColor }}>
                       <span>✨ PWA 特性：</span>
                     </div>
                     <ul className="text-xs text-slate-600 space-y-1.5 list-disc list-inside">
@@ -2934,7 +3213,10 @@ const App: React.FC = () => {
                         className="w-full pl-7 pr-3 py-2 bg-slate-50 rounded-xl border border-slate-200 text-xs font-mono font-bold uppercase text-slate-700 focus:ring-1 outline-none"
                       />
                     </div>
-                    <label className="flex items-center justify-center px-4 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-600 rounded-xl text-xs font-bold transition-colors cursor-pointer space-x-1.5 shadow-2xs">
+                    <label 
+                      className="flex items-center justify-center px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer space-x-1.5 shadow-2xs"
+                      style={{ backgroundColor: themeColor + '18', color: themeColor }}
+                    >
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 15l-2 5L9 9l11 4-5 2zm0 0l5 5M7.188 2.239l.777 2.897M5.136 7.965l-2.898-.777M13.95 4.05l-2.122 2.122m-5.657 5.656l-2.12 2.122" />
                       </svg>
@@ -3144,6 +3426,26 @@ const App: React.FC = () => {
                 </div>
               </div>
 
+              {/* Account / Payment Source Selector */}
+              <div>
+                <label className="block text-[11px] font-bold text-slate-400 mb-1 uppercase tracking-wider">支出/关联账户</label>
+                <div className="flex flex-wrap gap-1.5 p-1.5 bg-slate-50 rounded-2xl border border-slate-100 text-xs">
+                  {DEFAULT_ACCOUNTS.map(acc => (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => setEditingTransaction({ ...editingTransaction, account: acc.name })}
+                      className={`px-2.5 py-1.5 rounded-xl font-bold transition-all flex items-center space-x-1 ${
+                        (editingTransaction.account || '支付宝') === acc.name ? 'bg-white shadow-xs text-sky-700 ring-1 ring-sky-300' : 'text-slate-500 hover:bg-slate-200/50'
+                      }`}
+                    >
+                      <span>{acc.icon}</span>
+                      <span>{acc.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Date Input */}
               <div>
                 <label className="block text-[11px] font-bold text-slate-400 mb-1 uppercase tracking-wider">交易日期</label>
@@ -3253,35 +3555,75 @@ const App: React.FC = () => {
             </button>
 
             <div className="text-center space-y-1.5">
-              <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-3xl mx-auto shadow-xs border border-indigo-100">
+              <div 
+                className="w-16 h-16 rounded-2xl flex items-center justify-center text-3xl mx-auto shadow-xs border transition-colors"
+                style={{ backgroundColor: themeColor + '18', color: themeColor, borderColor: themeColor + '30' }}
+              >
                 {isLoggedIn ? userAvatar : '🔐'}
               </div>
               <h3 className="text-lg font-bold text-slate-800">
-                {isLoggedIn ? '账号中心与切换' : '登录 / 注册记账账号'}
+                {isLoggedIn ? '账号中心与多账本切换' : '登录 / 注册记账账号'}
               </h3>
               <p className="text-xs text-slate-500">
-                {isLoggedIn ? `当前已登录账号: ${userEmail}` : '开启云端同步，防止记录丢失'}
+                {isLoggedIn ? `当前已登录: ${userEmail}` : '注册账户后，每个账户对应独立专属账本与数据'}
               </p>
             </div>
 
-            {/* Quick Account Switcher Options if already logged in */}
-            {isLoggedIn && (
-              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-100 space-y-2.5">
-                <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-                  <span>当前在线账号:</span>
-                  <span className="text-emerald-600 flex items-center space-x-1">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>同步中</span>
-                  </span>
-                </div>
-                <div className="flex items-center space-x-3 p-2.5 bg-white rounded-xl border border-slate-200/80 shadow-2xs">
-                  <div className="text-2xl">{userAvatar}</div>
-                  <div className="flex-1 min-w-0">
-                    <div className="font-bold text-xs text-slate-800 truncate">{userName}</div>
-                    <div className="text-[10px] text-slate-400 truncate">{userEmail}</div>
-                  </div>
-                </div>
+            {/* Account List & Switcher Options */}
+            <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-100 space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                <span>设备已关联账号 (独立账本):</span>
+                <span className="text-emerald-600 flex items-center space-x-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <span>独立隔离</span>
+                </span>
+              </div>
 
+              {/* Registered Accounts List */}
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                {getRegisteredAccounts().map(acc => {
+                  const isCurrent = isLoggedIn && userEmail.toLowerCase() === acc.email.toLowerCase();
+                  return (
+                    <button
+                      key={acc.email}
+                      type="button"
+                      onClick={() => {
+                        if (!isCurrent) {
+                          handleQuickLogin(acc.email, acc.name, acc.avatar, acc.loginType as any);
+                        }
+                      }}
+                      className={`w-full p-2.5 rounded-xl border text-left flex items-center space-x-3 transition-all cursor-pointer ${
+                        isCurrent 
+                          ? 'bg-white shadow-xs border-emerald-300 ring-1 ring-emerald-200' 
+                          : 'bg-white hover:bg-slate-100 border-slate-200/80'
+                      }`}
+                    >
+                      <div className="text-2xl shrink-0">{acc.avatar}</div>
+                      <div className="flex-1 min-w-0">
+                        <div className="font-bold text-xs text-slate-800 truncate flex items-center gap-1">
+                          <span>{acc.name}</span>
+                          {isCurrent && (
+                            <span 
+                              className="text-[9px] px-1.5 py-0.2 font-bold rounded-md"
+                              style={{ backgroundColor: themeColor + '20', color: themeColor }}
+                            >
+                              当前
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">{acc.email}</div>
+                      </div>
+                      {!isCurrent && (
+                        <span className="text-[10px] text-slate-500 bg-slate-100 px-2 py-1 rounded-lg shrink-0 font-medium">
+                          切换
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {isLoggedIn ? (
                 <div className="pt-2 flex items-center justify-between gap-2 border-t border-slate-200/60">
                   <button
                     type="button"
@@ -3289,7 +3631,7 @@ const App: React.FC = () => {
                     className="flex-1 py-2 px-3 bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs rounded-xl border border-rose-200/60 transition-all cursor-pointer flex items-center justify-center space-x-1"
                   >
                     <span>🚪</span>
-                    <span>退出登录</span>
+                    <span>退出至游客</span>
                   </button>
                   <button
                     type="button"
@@ -3297,16 +3639,17 @@ const App: React.FC = () => {
                       setIsLoggedIn(false);
                       setLoginInputEmail('');
                     }}
-                    className="flex-1 py-2 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-600 font-bold text-xs rounded-xl border border-indigo-200/60 transition-all cursor-pointer flex items-center justify-center space-x-1"
+                    className="flex-1 py-2 px-3 font-bold text-xs rounded-xl border transition-all cursor-pointer flex items-center justify-center space-x-1"
+                    style={{ backgroundColor: themeColor + '12', color: themeColor, borderColor: themeColor + '30' }}
                   >
-                    <span>🔄</span>
-                    <span>切换其他账号</span>
+                    <span>➕</span>
+                    <span>注册新账号</span>
                   </button>
                 </div>
-              </div>
-            )}
+              ) : null}
+            </div>
 
-            {/* Tabbed Login Form when NOT logged in or switching */}
+            {/* Tabbed Login / Register Form when NOT logged in or registering new account */}
             {!isLoggedIn && (
               <div className="space-y-4">
                 <div className="flex bg-slate-100 p-1 rounded-2xl text-xs font-bold">
@@ -3314,6 +3657,7 @@ const App: React.FC = () => {
                     type="button"
                     onClick={() => setLoginTab('login')}
                     className={`flex-1 py-2 rounded-xl transition-all cursor-pointer ${loginTab === 'login' ? 'bg-white text-slate-800 shadow-2xs' : 'text-slate-400'}`}
+                    style={{ color: loginTab === 'login' ? themeColor : undefined }}
                   >
                     账号登录
                   </button>
@@ -3321,8 +3665,9 @@ const App: React.FC = () => {
                     type="button"
                     onClick={() => setLoginTab('register')}
                     className={`flex-1 py-2 rounded-xl transition-all cursor-pointer ${loginTab === 'register' ? 'bg-white text-slate-800 shadow-2xs' : 'text-slate-400'}`}
+                    style={{ color: loginTab === 'register' ? themeColor : undefined }}
                   >
-                    快速注册
+                    注册新账号
                   </button>
                 </div>
 
@@ -3336,7 +3681,8 @@ const App: React.FC = () => {
                         value={loginInputName}
                         onChange={(e) => setLoginInputName(e.target.value)}
                         placeholder="请输入昵称 (如: 记账达人)"
-                        className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
+                        className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:ring-2"
+                        style={{ '--tw-ring-color': themeColor } as any}
                       />
                     </div>
                   )}
@@ -3348,8 +3694,9 @@ const App: React.FC = () => {
                       required
                       value={loginInputEmail}
                       onChange={(e) => setLoginInputEmail(e.target.value)}
-                      placeholder="例: huadfan@gmail.com 或 手机号"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
+                      placeholder="例: user_01@smartspend.app 或 手机号"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:ring-2"
+                      style={{ '--tw-ring-color': themeColor } as any}
                     />
                   </div>
 
@@ -3361,7 +3708,8 @@ const App: React.FC = () => {
                       value={loginInputPassword}
                       onChange={(e) => setLoginInputPassword(e.target.value)}
                       placeholder="••••••••"
-                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-indigo-500"
+                      className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:ring-2"
+                      style={{ '--tw-ring-color': themeColor } as any}
                     />
                   </div>
 
@@ -3370,39 +3718,9 @@ const App: React.FC = () => {
                     className="w-full py-3 text-white font-bold text-xs rounded-xl shadow-md transition-all active:scale-95 cursor-pointer mt-1"
                     style={{ backgroundColor: themeColor }}
                   >
-                    {loginTab === 'login' ? '立即登录' : '注册并自动登录'}
+                    {loginTab === 'login' ? '登录并关联独立账本' : '注册账户并初始化独立账本'}
                   </button>
                 </form>
-
-                {/* Quick Demo Login Preset Buttons */}
-                <div className="pt-3 border-t border-slate-100 space-y-2">
-                  <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">⚡ 快捷演示账号一键登录:</div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleQuickLogin('huadfan@gmail.com', '理财达人', '🦊', 'email')}
-                      className="p-2 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-200/80 text-left cursor-pointer transition-all active:scale-95"
-                    >
-                      <div className="text-[11px] font-bold text-slate-800 flex items-center space-x-1">
-                        <span>🦊</span>
-                        <span>huadfan</span>
-                      </div>
-                      <div className="text-[9px] text-slate-400 truncate">huadfan@gmail.com</div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleQuickLogin('13800138000', 'VIP财神', '🐯', 'phone')}
-                      className="p-2 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-200/80 text-left cursor-pointer transition-all active:scale-95"
-                    >
-                      <div className="text-[11px] font-bold text-slate-800 flex items-center space-x-1">
-                        <span>🐯</span>
-                        <span>VIP财神</span>
-                      </div>
-                      <div className="text-[9px] text-slate-400 truncate">13800138000 (手机)</div>
-                    </button>
-                  </div>
-                </div>
               </div>
             )}
           </div>
@@ -3424,7 +3742,10 @@ const App: React.FC = () => {
             </button>
 
             <div className="text-center space-y-2">
-              <div className="w-16 h-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center text-3xl mx-auto shadow-xs border border-indigo-100">
+              <div 
+                className="w-16 h-16 rounded-2xl flex items-center justify-center text-3xl mx-auto shadow-xs border transition-colors"
+                style={{ backgroundColor: themeColor + '18', color: themeColor, borderColor: themeColor + '30' }}
+              >
                 📱
               </div>
               <h3 className="text-lg font-bold text-slate-800">添加到 iPhone 主屏幕</h3>
@@ -3433,20 +3754,38 @@ const App: React.FC = () => {
 
             <div className="space-y-3 bg-slate-50 p-4 rounded-2xl border border-slate-100 text-xs text-slate-700">
               <div className="flex items-start space-x-3">
-                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white font-bold flex items-center justify-center text-[11px] shrink-0">1</span>
-                <div className="leading-relaxed">在 Safari 浏览器底部控制栏点击<span className="font-bold text-indigo-600 mx-1">【分享】</span>图标 (带向上箭头的方框)</div>
+                <span 
+                  className="w-5 h-5 rounded-full text-white font-bold flex items-center justify-center text-[11px] shrink-0"
+                  style={{ backgroundColor: themeColor }}
+                >
+                  1
+                </span>
+                <div className="leading-relaxed">在 Safari 浏览器底部控制栏点击<span className="font-bold mx-1" style={{ color: themeColor }}>【分享】</span>图标 (带向上箭头的方框)</div>
               </div>
               <div className="flex items-start space-x-3">
-                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white font-bold flex items-center justify-center text-[11px] shrink-0">2</span>
-                <div className="leading-relaxed">在弹出的操作菜单中向下滑动，找到并选择<span className="font-bold text-indigo-600 mx-1">【添加到主屏幕】</span></div>
+                <span 
+                  className="w-5 h-5 rounded-full text-white font-bold flex items-center justify-center text-[11px] shrink-0"
+                  style={{ backgroundColor: themeColor }}
+                >
+                  2
+                </span>
+                <div className="leading-relaxed">在弹出的操作菜单中向下滑动，找到并选择<span className="font-bold mx-1" style={{ color: themeColor }}>【添加到主屏幕】</span></div>
               </div>
               <div className="flex items-start space-x-3">
-                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white font-bold flex items-center justify-center text-[11px] shrink-0">3</span>
-                <div className="leading-relaxed">点击右上角<span className="font-bold text-indigo-600 mx-1">【添加】</span>，iPhone 桌面即生成“智能记账”独立 App！</div>
+                <span 
+                  className="w-5 h-5 rounded-full text-white font-bold flex items-center justify-center text-[11px] shrink-0"
+                  style={{ backgroundColor: themeColor }}
+                >
+                  3
+                </span>
+                <div className="leading-relaxed">点击右上角<span className="font-bold mx-1" style={{ color: themeColor }}>【添加】</span>，iPhone 桌面即生成“智能记账”独立 App！</div>
               </div>
             </div>
 
-            <div className="p-3 bg-indigo-50/70 rounded-xl border border-indigo-100 text-[11px] text-indigo-900 flex items-center space-x-2">
+            <div 
+              className="p-3 rounded-xl border text-[11px] flex items-center space-x-2 transition-colors"
+              style={{ backgroundColor: themeColor + '12', borderColor: themeColor + '30', color: themeColor }}
+            >
               <span>💡</span>
               <span className="leading-tight">添加到主屏幕后，启动即为独立全屏，无需地址栏，体验与原生 App 完全一致！</span>
             </div>

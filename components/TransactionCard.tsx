@@ -8,11 +8,12 @@ interface Props {
   categories: Category[];
   allTags?: Tag[];
   ledgerName?: string;
+  themeColor?: string;
   onDelete: (id: string) => void;
   onEdit: (transaction: Transaction) => void;
 }
 
-export const TransactionCard: React.FC<Props> = ({ transaction, currencySymbol, categories, allTags, ledgerName, onDelete, onEdit }) => {
+export const TransactionCard: React.FC<Props> = ({ transaction, currencySymbol, categories, allTags, ledgerName, themeColor = '#4f46e5', onDelete, onEdit }) => {
   const isExpense = transaction.type === 'expense';
   
   const category = categories.find(c => c.name === transaction.category) || categories.find(c => c.name === 'Other');
@@ -32,8 +33,19 @@ export const TransactionCard: React.FC<Props> = ({ transaction, currencySymbol, 
           <h4 className="font-semibold text-slate-800 truncate">{transaction.description || transaction.category}</h4>
           <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
             <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 font-medium">{transaction.category}</span>
+            {transaction.account && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 font-medium border border-sky-100/80 inline-flex items-center space-x-0.5">
+                <span>💳</span>
+                <span>{transaction.account}</span>
+              </span>
+            )}
             {ledgerName && (
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-600 font-medium">{ledgerName}</span>
+              <span 
+                className="text-[10px] px-1.5 py-0.5 rounded font-medium"
+                style={{ backgroundColor: themeColor + '18', color: themeColor }}
+              >
+                {ledgerName}
+              </span>
             )}
             {transaction.tags && transaction.tags.length > 0 && transaction.tags.map(tagName => {
               const tagObj = allTags?.find(t => t.name === tagName);
