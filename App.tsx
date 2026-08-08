@@ -504,6 +504,20 @@ const App: React.FC = () => {
     return activeLedger.color;
   }, [activeLedger, themeColor]);
 
+  // Dynamically sync theme color to browser theme-color meta tag & page background for seamless top pull-down overscroll
+  useEffect(() => {
+    let metaThemeColor = document.querySelector('meta[name="theme-color"]');
+    if (!metaThemeColor) {
+      metaThemeColor = document.createElement('meta');
+      metaThemeColor.setAttribute('name', 'theme-color');
+      document.head.appendChild(metaThemeColor);
+    }
+    metaThemeColor.setAttribute('content', activeLedgerDisplayColor);
+
+    document.documentElement.style.backgroundColor = activeLedgerDisplayColor;
+    document.body.style.backgroundColor = activeLedgerDisplayColor;
+  }, [activeLedgerDisplayColor]);
+
   const filteredByLedgerTransactions = useMemo(() => {
     return transactions.filter(t => t.ledgerId === activeLedgerId);
   }, [transactions, activeLedgerId]);
@@ -1482,9 +1496,14 @@ const App: React.FC = () => {
 
       {/* Header */}
       <div 
-        className="text-white p-5 rounded-b-3xl shadow-lg transition-all duration-500 sticky top-0 z-40"
+        className="text-white p-5 rounded-b-3xl shadow-lg transition-all duration-500 sticky top-0 z-40 relative"
         style={{ backgroundColor: activeLedgerDisplayColor }}
       >
+        {/* Top pull-down overscroll fill */}
+        <div 
+          className="absolute left-0 right-0 -top-[100vh] h-[100vh] pointer-events-none transition-all duration-500"
+          style={{ backgroundColor: activeLedgerDisplayColor }}
+        />
         <div className="flex justify-between items-center mb-3">
           <div className="flex items-center space-x-2.5">
             <button
